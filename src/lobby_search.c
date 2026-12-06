@@ -33,6 +33,32 @@ static bool lobby_matches_param(const Lobby* lobby, const LobbySearchParameter* 
         return false;  // Type mismatch
     }
 
+    // ANYOF/ONEOF (and their negations) take a ';'-separated value list, like in
+    // session searches. Redpoint EOS looks up all friends' presence lobbies in one
+    // search ("UserId" ANYOF "<puid1>;<puid2>;..."); without this it never finds a
+    // friend and Ready or Not hangs at "Authenticating connection to Epic".
+    if (param->comparison == EOS_CO_ANYOF || param->comparison == EOS_CO_ONEOF ||
+        param->comparison == EOS_CO_NOTANYOF || param->comparison == EOS_CO_NOTONEOF) {
+        bool negate = param->comparison == EOS_CO_NOTANYOF || param->comparison == EOS_CO_NOTONEOF;
+        bool found = false;
+        if (param->type == EOS_AT_STRING) {
+            char list[MAX_LOBBY_ATTRIBUTE_VALUE_LEN + 1];
+            strncpy(list, param->value.as_string, sizeof(list) - 1);
+            list[sizeof(list) - 1] = '\0';
+            char* ctx = NULL;
+            for (char* tok = strtok_s(list, ";,", &ctx); tok && !found; tok = strtok_s(NULL, ";,", &ctx)) {
+                found = _stricmp(tok, attr->value.as_string) == 0;
+            }
+        } else if (param->type == EOS_AT_INT64) {
+            found = attr->value.as_int64 == param->value.as_int64;
+        } else if (param->type == EOS_AT_BOOLEAN) {
+            found = (attr->value.as_bool == EOS_TRUE) == (param->value.as_bool == EOS_TRUE);
+        } else {
+            found = attr->value.as_double == param->value.as_double;
+        }
+        return negate ? !found : found;
+    }
+
     // Perform comparison based on type
     switch (param->type) {
         case EOS_AT_BOOLEAN: {
@@ -412,8 +438,10 @@ EOS_DECLARE_FUNC(void) EOS_LobbySearch_Find(
         for (int p = 0; p < search->param_count && matches; p++) {
             matches = lobby_matches_param(l, &search->params[p]);
             if (!matches) {
-                EOS_LOG_INFO("LobbySearch_Find:     REJECT param[%d] key='%s' no match (lobby has %d attrs)",
-                             p, search->params[p].key, l->attribute_count);
+                EOS_LOG_INFO("LobbySearch_Find:     REJECT param[%d] key='%s' op=%d value='%s' no match (lobby has %d attrs)",
+                             p, search->params[p].key, (int)search->params[p].comparison,
+                             search->params[p].type == EOS_AT_STRING ? search->params[p].value.as_string : "(non-string)",
+                             l->attribute_count);
             }
         }
 
