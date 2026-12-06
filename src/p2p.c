@@ -138,17 +138,74 @@ static bool is_socket_auto_accepted(P2PState* state, const EOS_P2P_SocketId* soc
     return false;
 }
 
+// Helper: Remove holes from the receive ring buffer.
+// ReceivePacket with a RequestedChannel filter (Unreal's SocketSubsystemEOS reads
+// only its own channel per socket) consumes packets from the middle of the queue.
+// The head only advanced over consumed packets, so one unread packet at the head
+// (e.g. from a closed beacon socket) kept recv_count growing until the queue was
+// "full" and every new packet was dropped.
+static void recv_queue_compact(P2PState* state) {
+    if (!state || state->recv_count <= 0) return;
+
+    int old_count = state->recv_count;
+    int w = state->recv_head;
+    int kept = 0;
+    for (int i = 0; i < old_count; i++) {
+        int r = (state->recv_head + i) % MAX_RECV_QUEUE;
+        if (!state->recv_queue[r].valid) continue;
+        if (r != w) {
+            memcpy(&state->recv_queue[w], &state->recv_queue[r], sizeof(ReceivedPacket));
+        }
+        w = (w + 1) % MAX_RECV_QUEUE;
+        kept++;
+    }
+    for (int j = kept; j < old_count; j++) {
+        state->recv_queue[(state->recv_head + j) % MAX_RECV_QUEUE].valid = false;
+    }
+    state->recv_count = kept;
+    state->recv_tail = w;
+}
+
+// Helper: Drop queued packets of a peer (NULL = any) on a socket (NULL = any)
+static void recv_queue_purge(P2PState* state, EOS_ProductUserId peer, const EOS_P2P_SocketId* socket_id) {
+    if (!state) return;
+    int purged = 0;
+    for (int i = 0; i < state->recv_count; i++) {
+        ReceivedPacket* pkt = &state->recv_queue[(state->recv_head + i) % MAX_RECV_QUEUE];
+        if (!pkt->valid) continue;
+        if (peer && !product_user_id_equal(pkt->sender, peer)) continue;
+        if (socket_id && !socket_id_equal(&pkt->socket_id, socket_id)) continue;
+        pkt->valid = false;
+        state->incoming_queue_current_bytes -= pkt->size;
+        purged++;
+    }
+    if (purged > 0) {
+        recv_queue_compact(state);
+        EOS_LOG_DEBUG("P2P: purged %d queued packet(s)", purged);
+    }
+}
+
 // Helper: Queue received packet
 static bool queue_received_packet(P2PState* state, const ReceivedPacket* packet) {
+    static unsigned long dropped_oldest = 0;
     if (!state || !packet) return false;
 
-    // Check if queue is full
     if (state->recv_count >= MAX_RECV_QUEUE) {
-        EOS_LOG_WARN("P2P: Received packet queue full, dropping packet");
+        recv_queue_compact(state);
+    }
 
-        // TODO: Fire queue full notification
-
-        return false;
+    // Still full: drop the oldest packet (stale data nobody reads) instead of
+    // the new one, so live channels keep flowing.
+    if (state->recv_count >= MAX_RECV_QUEUE) {
+        ReceivedPacket* old = &state->recv_queue[state->recv_head];
+        if (dropped_oldest++ % 100 == 0) {
+            EOS_LOG_WARN("P2P: Received packet queue full, dropping oldest packet (ch %u, socket '%s'; %lu dropped so far)",
+                         (unsigned)old->channel, old->socket_id.SocketName, dropped_oldest);
+        }
+        state->incoming_queue_current_bytes -= old->size;
+        old->valid = false;
+        state->recv_head = (state->recv_head + 1) % MAX_RECV_QUEUE;
+        state->recv_count--;
     }
 
     // Check queue size limit
@@ -1259,6 +1316,7 @@ EOS_EResult EOS_P2P_CloseConnection(
             state->connection_count--;
             EOS_LOG_DEBUG("P2P: Closed connection to peer on socket %s", Options->SocketId->SocketName);
         }
+        recv_queue_purge(state, Options->RemoteUserId, Options->SocketId);
     } else {
         // Close all connections to this peer
         for (int i = 0; i < MAX_CONNECTIONS; i++) {
@@ -1271,6 +1329,7 @@ EOS_EResult EOS_P2P_CloseConnection(
             conn->valid = false;
             state->connection_count--;
         }
+        recv_queue_purge(state, Options->RemoteUserId, NULL);
         EOS_LOG_DEBUG("P2P: Closed all connections to peer");
     }
 
@@ -1309,6 +1368,7 @@ EOS_EResult EOS_P2P_CloseConnections(
         conn->valid = false;
         state->connection_count--;
     }
+    recv_queue_purge(state, NULL, Options->SocketId);
 
     EOS_LOG_DEBUG("P2P: Closed all connections on socket %s", Options->SocketId->SocketName);
     return EOS_Success;
@@ -1599,6 +1659,7 @@ EOS_EResult EOS_P2P_ClearPacketQueue(
             pkt->valid = false;
             state->incoming_queue_current_bytes -= pkt->size;
         }
+        recv_queue_compact(state);
 
         for (int i = 0; i < MAX_SEND_QUEUE; i++) {
             PendingPacket* pkt = &state->send_queue[i];
