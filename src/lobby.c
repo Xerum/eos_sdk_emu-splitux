@@ -221,7 +221,7 @@ static EOS_NotificationId lobby_add_notification(LobbyState* state,
     if (!entry) {
         return EOS_INVALID_NOTIFICATIONID;
     }
-    entry->id = state->next_notification_id++;
+    entry->id = xerum_next_notification_id();
     entry->callback = callback;
     entry->client_data = client_data;
     entry->next = *list;
@@ -347,6 +347,34 @@ static void lobby_request_announce(LobbyState* state);
  * ===========================================================================*/
 #define LAN_SRC_KEY "__lan_src"
 #define LAN_MEM_KEY "__lan_mem"
+/* The sender's own member attributes: key "__lan_ma" + type digit + attribute key, value as text. */
+#define LAN_MATTR_KEY "__lan_ma"
+
+static bool lobby_attrs_equal(const LobbyAttribute* a, int na, const LobbyAttribute* b, int nb) {
+    int i, k;
+    if (na != nb) return false;
+    for (i = 0; i < na; i++) {
+        for (k = 0; k < nb; k++) {
+            if (_stricmp(a[i].key, b[k].key) == 0) break;
+        }
+        if (k == nb || a[i].type != b[k].type || a[i].visibility != b[k].visibility) return false;
+        switch (a[i].type) {
+            case EOS_AT_BOOLEAN: if (a[i].value.as_bool != b[k].value.as_bool) return false; break;
+            case EOS_AT_INT64:   if (a[i].value.as_int64 != b[k].value.as_int64) return false; break;
+            case EOS_AT_DOUBLE:  if (a[i].value.as_double != b[k].value.as_double) return false; break;
+            default:             if (strcmp(a[i].value.as_string, b[k].value.as_string) != 0) return false; break;
+        }
+    }
+    return true;
+}
+
+static bool lobby_level_differs(const Lobby* l, const Lobby* staged) {
+    return (staged->bucket_id[0] && strcmp(l->bucket_id, staged->bucket_id) != 0) ||
+           (staged->max_members > 0 && staged->max_members != l->max_members) ||
+           staged->permission_level != l->permission_level ||
+           staged->allow_invites != l->allow_invites ||
+           !lobby_attrs_equal(l->attributes, l->attribute_count, staged->attributes, staged->attribute_count);
+}
 
 static void lobby_wire_add_record(Session* s, const char* key, const char* value) {
     PresenceRecord* r;
@@ -384,6 +412,61 @@ static bool lobby_is_own(const Lobby* l) {
     return l->self_id_string[0] != '\0' && strcmp(l->self_id_string, l->owner_id_string) == 0;
 }
 
+static void lobby_wire_add_member_attrs(Session* s, const LobbyMember* m) {
+    int i;
+    for (i = 0; i < m->attribute_count; i++) {
+        const LobbyAttribute* a = &m->attributes[i];
+        PresenceRecord* r;
+        size_t klen = strlen(a->key);
+        if (s->presence_record_count >= MAX_PRESENCE_RECORDS ||
+            klen + sizeof(LAN_MATTR_KEY) + 1 > PRESENCE_KEY_LEN ||
+            (a->type == EOS_AT_STRING && strlen(a->value.as_string) >= PRESENCE_VALUE_LEN)) {
+            EOS_LOG_WARN("LAN sync: member attribute '%s' does not fit the announce", a->key);
+            continue;
+        }
+        r = &s->presence_records[s->presence_record_count++];
+        memset(r, 0, sizeof(*r));
+        snprintf(r->key, sizeof(r->key), "%s%d%s", LAN_MATTR_KEY, (int)a->type, a->key);
+        switch (a->type) {
+            case EOS_AT_BOOLEAN: snprintf(r->value, sizeof(r->value), "%d", a->value.as_bool ? 1 : 0); break;
+            case EOS_AT_INT64:   snprintf(r->value, sizeof(r->value), "%lld", (long long)a->value.as_int64); break;
+            case EOS_AT_DOUBLE:  snprintf(r->value, sizeof(r->value), "%.17g", a->value.as_double); break;
+            default:             snprintf(r->value, sizeof(r->value), "%s", a->value.as_string); break;
+        }
+    }
+}
+
+/* Take over the sender's member attributes; true if they changed. */
+static bool lobby_wire_take_member_attrs(LobbyMember* m, const Session* s) {
+    LobbyAttribute in[MAX_MEMBER_ATTRIBUTES];
+    const size_t plen = sizeof(LAN_MATTR_KEY) - 1;
+    int i, n = 0;
+    memset(in, 0, sizeof(in));
+    for (i = 0; i < s->presence_record_count && n < MAX_MEMBER_ATTRIBUTES; i++) {
+        const PresenceRecord* r = &s->presence_records[i];
+        LobbyAttribute* a = &in[n];
+        if (strncmp(r->key, LAN_MATTR_KEY, plen) != 0 || r->key[plen] < '0' || r->key[plen] > '3' || !r->key[plen + 1]) {
+            continue;
+        }
+        a->type = (EOS_EAttributeType)(r->key[plen] - '0');
+        a->visibility = EOS_LAT_PUBLIC;
+        strncpy(a->key, r->key + plen + 1, sizeof(a->key) - 1);
+        switch (a->type) {
+            case EOS_AT_BOOLEAN: a->value.as_bool = atoi(r->value) ? EOS_TRUE : EOS_FALSE; break;
+            case EOS_AT_INT64:   a->value.as_int64 = strtoll(r->value, NULL, 10); break;
+            case EOS_AT_DOUBLE:  a->value.as_double = strtod(r->value, NULL); break;
+            default:             strncpy(a->value.as_string, r->value, sizeof(a->value.as_string) - 1); break;
+        }
+        n++;
+    }
+    if (lobby_attrs_equal(m->attributes, m->attribute_count, in, n)) {
+        return false;
+    }
+    memcpy(m->attributes, in, sizeof(in));
+    m->attribute_count = n;
+    return true;
+}
+
 static void lobby_sync_from_wire(LobbyState* state, Lobby* l, const Lobby* cand,
                                  const Session* s, uint64_t received_at) {
     const char* src = NULL;
@@ -408,6 +491,10 @@ static void lobby_sync_from_wire(LobbyState* state, Lobby* l, const Lobby* cand,
         LobbyMember* m = lobby_find_member_str(l, src);
         if (m) {
             if (received_at > m->last_seen) m->last_seen = received_at;
+            if (lobby_wire_take_member_attrs(m, s)) {
+                EOS_LOG_INFO("LAN sync: member attributes of %s updated (%d)", src, m->attribute_count);
+                lobby_fire_member_update(state, l->lobby_id, m->member_id);
+            }
             return;
         }
         if (l->max_members && (uint32_t)l->member_count >= l->max_members) {
@@ -419,6 +506,7 @@ static void lobby_sync_from_wire(LobbyState* state, Lobby* l, const Lobby* cand,
             return;
         }
         m->last_seen = received_at;
+        lobby_wire_take_member_attrs(m, s);
         l->last_updated = get_time_ms();
         EOS_LOG_INFO("LAN sync: %s joined our lobby %s (%d members)", src, l->lobby_id, l->member_count);
         lobby_fire_member_status(state, l->lobby_id, m->member_id, EOS_LMS_JOINED);
@@ -428,6 +516,13 @@ static void lobby_sync_from_wire(LobbyState* state, Lobby* l, const Lobby* cand,
     }
 
     if (strcmp(src, l->owner_id_string) != 0) {
+        LobbyMember* m = lobby_find_member_str(l, src);
+        if (m) {
+            if (lobby_wire_take_member_attrs(m, s)) {
+                EOS_LOG_INFO("LAN sync: member attributes of %s updated (%d)", src, m->attribute_count);
+                lobby_fire_member_update(state, l->lobby_id, m->member_id);
+            }
+        }
         return;  /* only the owner is authoritative for a joined lobby */
     }
     if (received_at > l->last_seen) l->last_seen = received_at;
@@ -482,6 +577,13 @@ static void lobby_sync_from_wire(LobbyState* state, Lobby* l, const Lobby* cand,
             EOS_LOG_INFO("LAN sync: lobby %s updated from owner (%d attrs, %d members)",
                          l->lobby_id, l->attribute_count, l->member_count);
             lobby_fire_lobby_update(state, l->lobby_id);
+        }
+        {
+            LobbyMember* m = lobby_find_member_str(l, src);
+            if (m && lobby_wire_take_member_attrs(m, s)) {
+                EOS_LOG_INFO("LAN sync: member attributes of %s updated (%d)", src, m->attribute_count);
+                lobby_fire_member_update(state, l->lobby_id, m->member_id);
+            }
         }
     }
 }
@@ -546,7 +648,7 @@ static EOS_ProductUserId lobby_local_user_by_string(LobbyState* state, const cha
     }
     for (i = 0; i < MAX_LOCAL_USERS; i++) {
         if (cs->users[i].in_use && _stricmp(cs->users[i].user_id.id_string, id) == 0) {
-            return (EOS_ProductUserId)&cs->users[i].user_id;
+            return EOS_ProductUserId_FromString(cs->users[i].user_id.id_string);
         }
     }
     return NULL;
@@ -560,7 +662,7 @@ static EOS_ProductUserId lobby_any_local_user(LobbyState* state) {
     }
     for (i = 0; i < MAX_LOCAL_USERS; i++) {
         if (cs->users[i].in_use) {
-            return (EOS_ProductUserId)&cs->users[i].user_id;
+            return EOS_ProductUserId_FromString(cs->users[i].user_id.id_string);
         }
     }
     return NULL;
@@ -776,6 +878,13 @@ static void lobby_to_session(const Lobby* lobby, Session* s) {
     for (i = 0; i < lobby->member_count; i++) {
         if (lobby->members[i].valid) {
             lobby_wire_add_record(s, LAN_MEM_KEY, lobby->members[i].member_id_string);
+        }
+    }
+    for (i = 0; i < lobby->member_count; i++) {
+        if (lobby->members[i].valid && lobby->self_id_string[0] &&
+            strcmp(lobby->members[i].member_id_string, lobby->self_id_string) == 0) {
+            lobby_wire_add_member_attrs(s, &lobby->members[i]);
+            break;
         }
     }
 
@@ -1541,7 +1650,15 @@ EOS_DECLARE_FUNC(EOS_EResult) EOS_Lobby_UpdateLobbyModification(
     strncpy(mod->lobby_id, l->lobby_id, sizeof(mod->lobby_id) - 1);
     /* Seed staged with the current lobby so partial setters compose correctly. */
     mod->staged = *l;
+    /* Same for the member's own attributes: UpdateLobby replaces the whole set. */
     mod->member_attribute_count = 0;
+    {
+        LobbyMember* self = lobby_find_member(l, Options->LocalUserId);
+        if (self) {
+            memcpy(mod->member_attributes, self->attributes, sizeof(mod->member_attributes));
+            mod->member_attribute_count = self->attribute_count;
+        }
+    }
 
     *OutLobbyModificationHandle = (EOS_HLobbyModification)mod;
     return EOS_Success;
@@ -1557,6 +1674,7 @@ EOS_DECLARE_FUNC(void) EOS_Lobby_UpdateLobby(
     LobbyModificationHandle* mod;
     Lobby* l;
     bool member_attrs_applied = false;
+    bool lobby_changed = false;
     EOS_ProductUserId updated_member = NULL;
 
     EOS_Lobby_UpdateLobbyCallbackInfo info;
@@ -1584,8 +1702,24 @@ EOS_DECLARE_FUNC(void) EOS_Lobby_UpdateLobby(
         goto queue_callback;
     }
 
+    /* Only the owner may change lobby-level data. A member may still stage its own
+     * member attributes in the same modification (Pioneers of Pagonia does, and the host
+     * needs them to open the channel), so those are applied below either way. */
+    if (!lobby_is_own(l) && mod->lobby_touched) {
+        LobbyMember* self = lobby_find_member(l, mod->local_user);
+        EOS_LOG_INFO("UpdateLobby: %s is not ours, lobby-level change ignored", l->lobby_id);
+        if (!self || lobby_attrs_equal(self->attributes, self->attribute_count,
+                                       mod->member_attributes, mod->member_attribute_count)) {
+            info.ResultCode = EOS_Lobby_NotOwner;
+            goto queue_callback;
+        }
+    }
+    lobby_changed = lobby_is_own(l) &&
+        (mod->is_new || lobby_level_differs(l, &mod->staged));
+
     /* Consume staged lobby-level config + attributes, preserving identity and
      * live membership. */
+    if (lobby_changed) {
     if (mod->staged.bucket_id[0] != '\0') {
         strncpy(l->bucket_id, mod->staged.bucket_id, sizeof(l->bucket_id) - 1);
         l->bucket_id[sizeof(l->bucket_id) - 1] = '\0';
@@ -1603,11 +1737,13 @@ EOS_DECLARE_FUNC(void) EOS_Lobby_UpdateLobby(
            sizeof(LobbyAttribute) * l->attribute_count);
     EOS_LOG_INFO("UpdateLobby: committed %d attribute(s) to lobby %s",
                  l->attribute_count, l->lobby_id);
+    }
 
     /* Apply staged local-member attributes to the modifying member. */
-    if (mod->member_attribute_count > 0 && mod->local_user) {
+    if (mod->local_user) {
         LobbyMember* m = lobby_find_member(l, mod->local_user);
-        if (m) {
+        if (m && !lobby_attrs_equal(m->attributes, m->attribute_count,
+                                    mod->member_attributes, mod->member_attribute_count)) {
             int n = mod->member_attribute_count;
             if (n > MAX_MEMBER_ATTRIBUTES) {
                 n = MAX_MEMBER_ATTRIBUTES;
@@ -1619,10 +1755,13 @@ EOS_DECLARE_FUNC(void) EOS_Lobby_UpdateLobby(
         }
     }
 
+    info.ResultCode = EOS_Success;
+    if (!lobby_changed && !member_attrs_applied) {
+        goto queue_callback;  /* nothing changed: no notification, or games that answer an update with the same update loop forever */
+    }
+
     l->last_updated = get_time_ms();
     lobby_request_announce(state);
-
-    info.ResultCode = EOS_Success;
     EOS_LOG_INFO("Lobby updated: %s", l->lobby_id);
 
     /* Re-derive presence now that the lobby's attributes (CUSTOMJOININFO, MapName,
@@ -1630,7 +1769,9 @@ EOS_DECLARE_FUNC(void) EOS_Lobby_UpdateLobby(
     lobby_sync_local_presence(l);
 
     /* Notify listeners that the lobby (and possibly a member) changed. */
-    lobby_fire_lobby_update(state, l->lobby_id);
+    if (lobby_changed) {
+        lobby_fire_lobby_update(state, l->lobby_id);
+    }
     if (member_attrs_applied) {
         lobby_fire_member_update(state, l->lobby_id, updated_member);
     }

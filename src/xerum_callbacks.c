@@ -16,6 +16,15 @@
 #include "internal/logging.h"
 #include <string.h>
 #include <stdint.h>
+#include <windows.h>
+
+/* Notification ids must be unique across ALL interfaces: Epic's C# SDK keeps every callback in
+ * one table and removes it with SingleOrDefault(id), which throws on duplicates (Pioneers of
+ * Pagonia froze on exit when Connect and P2P both handed out id 2). */
+EOS_NotificationId xerum_next_notification_id(void) {
+    static volatile LONG64 next = 0x10000;
+    return (EOS_NotificationId)InterlockedIncrement64(&next);
+}
 
 void xerum_queue_completion(void* handle, void* callback_fn, const void* info, size_t info_size) {
     PlatformState* p = (PlatformState*)handle;

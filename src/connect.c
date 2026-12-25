@@ -273,7 +273,7 @@ EOS_DECLARE_FUNC(void) EOS_Connect_Login(
             free(user_id);
 
             info.ResultCode = EOS_Success;
-            info.LocalUserId = (EOS_ProductUserId)&state->users[slot].user_id;
+            info.LocalUserId = EOS_ProductUserId_FromString(state->users[slot].user_id.id_string);
 
             EOS_LOG_INFO("User logged in successfully (slot %d, total users: %d)", slot, state->user_count);
 
@@ -430,7 +430,7 @@ EOS_DECLARE_FUNC(void) EOS_Connect_CreateUser(
             free(user_id);
 
             info.ResultCode = EOS_Success;
-            info.LocalUserId = (EOS_ProductUserId)&state->users[slot].user_id;
+            info.LocalUserId = EOS_ProductUserId_FromString(state->users[slot].user_id.id_string);
 
             EOS_LOG_INFO("User created successfully (slot %d)", slot);
 
@@ -480,7 +480,7 @@ EOS_DECLARE_FUNC(EOS_ProductUserId) EOS_Connect_GetLoggedInUserByIndex(EOS_HConn
     for (int i = 0; i < MAX_LOCAL_USERS; i++) {
         if (state->users[i].in_use && state->users[i].status == EOS_LS_LoggedIn) {
             if (count == Index) {
-                return (EOS_ProductUserId)&state->users[i].user_id;
+                return EOS_ProductUserId_FromString(state->users[i].user_id.id_string);
             }
             count++;
         }
@@ -655,7 +655,7 @@ EOS_DECLARE_FUNC(EOS_NotificationId) EOS_Connect_AddNotifyLoginStatusChanged(
         return EOS_INVALID_NOTIFICATIONID;
     }
 
-    EOS_NotificationId notif_id = state->next_notification_id++;
+    EOS_NotificationId notif_id = xerum_next_notification_id();
     state->login_notifications[slot].callback = NotificationFn;
     state->login_notifications[slot].client_data = ClientData;
     state->login_notifications[slot].id = notif_id;
@@ -729,7 +729,7 @@ EOS_DECLARE_FUNC(EOS_NotificationId) EOS_Connect_AddNotifyAuthExpiration(
         return EOS_INVALID_NOTIFICATIONID;
     }
 
-    EOS_NotificationId notif_id = state->next_notification_id++;
+    EOS_NotificationId notif_id = xerum_next_notification_id();
     state->auth_expiration_notifications[slot].callback = NotificationFn;
     state->auth_expiration_notifications[slot].client_data = ClientData;
     state->auth_expiration_notifications[slot].id = notif_id;
@@ -1129,7 +1129,32 @@ EOS_DECLARE_FUNC(EOS_EResult) EOS_Connect_GetProductUserIdMapping(
                  Options ? (int)Options->AccountIdType : -1);
 
     ConnectState* state = (ConnectState*)Handle;
-    if (!Options || Options->AccountIdType != EOS_EAT_EPIC || !OutBuffer || !InOutBufferLength) {
+    if (!Options || !OutBuffer || !InOutBufferLength) {
+        return EOS_NotFound;
+    }
+
+    // Steam: Pioneers of Pagonia's host asks for the joiner's SteamID before it
+    // accepts the player; NotFound here ended in "Connection Failed".
+    if (Options->AccountIdType == EOS_EAT_STEAM) {
+        char sp[33] = {0};
+        int32_t sl = (int32_t)sizeof(sp);
+        const char* steam = NULL;
+        const char* name = NULL;
+        if (!state || !state->platform || !Options->TargetProductUserId ||
+            EOS_ProductUserId_ToString(Options->TargetProductUserId, sp, &sl) != EOS_Success ||
+            !social_bridge_resolve_steam_by_puid(state->platform, sp, &steam, &name) || !steam) {
+            EOS_LOG_WARN("GetProductUserIdMapping: no SteamID known for %s", sp);
+            return EOS_NotFound;
+        }
+        int need = (int)strlen(steam) + 1;
+        int have = *InOutBufferLength;
+        *InOutBufferLength = need;
+        if (have < need) return EOS_LimitExceeded;
+        memcpy(OutBuffer, steam, need);
+        EOS_LOG_INFO(">>> GetProductUserIdMapping %s -> SteamID %s", sp, steam);
+        return EOS_Success;
+    }
+    if (Options->AccountIdType != EOS_EAT_EPIC) {
         return EOS_NotFound;
     }
 

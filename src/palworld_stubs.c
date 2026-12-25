@@ -34,7 +34,7 @@ EOS_DECLARE_FUNC(void) EOS_Achievements_PlayerAchievement_Release(EOS_Achievemen
 // V2 / newer Achievements funcs (EOS SDK 1.16) the stub generator predated.
 // MUST be exported or UE5 OnlineServicesEOSGS delay-load crashes 0xc06d007f in
 // FAchievementsEOSGS::Initialize (it calls AddNotifyAchievementsUnlockedV2).
-EOS_DECLARE_FUNC(EOS_NotificationId) EOS_Achievements_AddNotifyAchievementsUnlockedV2(EOS_HAchievements Handle, const void* Options, void* ClientData, void* NotificationFn) { EOS_LOG_TRACE("ENTER"); EOS_LOG_WARN("STUB called: %s", __func__); UNUSED(Handle); UNUSED(Options); UNUSED(ClientData); UNUSED(NotificationFn); return (EOS_NotificationId)1; }
+EOS_DECLARE_FUNC(EOS_NotificationId) EOS_Achievements_AddNotifyAchievementsUnlockedV2(EOS_HAchievements Handle, const void* Options, void* ClientData, void* NotificationFn) { EOS_LOG_TRACE("ENTER"); EOS_LOG_WARN("STUB called: %s", __func__); UNUSED(Handle); UNUSED(Options); UNUSED(ClientData); UNUSED(NotificationFn); { extern EOS_NotificationId xerum_next_notification_id(void); return xerum_next_notification_id(); } }
 EOS_DECLARE_FUNC(void) EOS_Achievements_RemoveNotifyAchievementsUnlocked(EOS_HAchievements Handle, EOS_NotificationId InId) { EOS_LOG_TRACE("ENTER"); EOS_LOG_WARN("STUB called: %s", __func__); UNUSED(Handle); UNUSED(InId); }
 EOS_DECLARE_FUNC(EOS_EResult) EOS_Achievements_CopyAchievementDefinitionV2ByIndex(EOS_HAchievements Handle, const void* Options, void** Out) { EOS_LOG_TRACE("ENTER"); EOS_LOG_WARN("STUB called: %s", __func__); UNUSED(Handle); UNUSED(Options); if(Out) *Out = NULL; return EOS_NotFound; }
 EOS_DECLARE_FUNC(void) EOS_Achievements_UnlockAchievements(EOS_HAchievements Handle, const void* Options, void* ClientData, void* CompletionDelegate) { EOS_LOG_TRACE("ENTER"); EOS_LOG_WARN("STUB called: %s", __func__); UNUSED(Options); xerum_complete_generic(Handle, CompletionDelegate, ClientData, EOS_Success); }
@@ -251,7 +251,7 @@ EOS_DECLARE_FUNC(EOS_HStats) EOS_Platform_GetStatsInterface(EOS_HPlatform Handle
 EOS_DECLARE_FUNC(EOS_HPlayerDataStorage) EOS_Platform_GetPlayerDataStorageInterface(EOS_HPlatform Handle) { EOS_LOG_TRACE("ENTER"); EOS_LOG_WARN("STUB called: %s", __func__); return (void*)Handle; }
 EOS_DECLARE_FUNC(EOS_HTitleStorage) EOS_Platform_GetTitleStorageInterface(EOS_HPlatform Handle) { EOS_LOG_TRACE("ENTER"); EOS_LOG_WARN("STUB called: %s", __func__); return (void*)Handle; }
 EOS_DECLARE_FUNC(EOS_HRTC) EOS_Platform_GetRTCInterface(EOS_HPlatform Handle) { EOS_LOG_TRACE("ENTER"); EOS_LOG_WARN("STUB called: %s", __func__); return (void*)Handle; }
-EOS_DECLARE_FUNC(EOS_EResult) EOS_Platform_GetDesktopCrossplayStatus(EOS_HPlatform Handle, const void* Options, EOS_Platform_DesktopCrossplayStatusInfo* OutDesktopCrossplayStatusInfo) { EOS_LOG_TRACE("ENTER"); 
+EOS_DECLARE_FUNC(EOS_EResult) EOS_Platform_GetDesktopCrossplayStatus(EOS_HPlatform Handle, const EOS_Platform_GetDesktopCrossplayStatusOptions* Options, EOS_Platform_DesktopCrossplayStatusInfo* OutDesktopCrossplayStatusInfo) { EOS_LOG_TRACE("ENTER"); 
     UNUSED(Handle); UNUSED(Options);
     // Returnal (Steam) ignores the result code and only checks Status == EOS_DCS_OK before going online
     if (!OutDesktopCrossplayStatusInfo) return EOS_InvalidParameters;

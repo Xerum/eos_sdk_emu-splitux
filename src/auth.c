@@ -408,8 +408,7 @@ EOS_DECLARE_FUNC(EOS_NotificationId) EOS_Auth_AddNotifyLoginStatusChanged(EOS_HA
     EOS_LOG_INFO("    Our account_id=%s (ptr=%p)",
                  g_auth_state.account_id.id_string, (void*)&g_auth_state.account_id);
 
-    static EOS_NotificationId next_id = 1;
-    EOS_NotificationId id = next_id++;
+    EOS_NotificationId id = xerum_next_notification_id();
 
     // Store the callback
     if (Notification) {

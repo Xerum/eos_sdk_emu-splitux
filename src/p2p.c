@@ -14,6 +14,9 @@ bool sessions_find_user_beacon_address(SessionsState* state, const char* puid, c
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#ifdef _WIN32
+#include <windows.h>  // GetTickCount64
+#endif
 
 // Magic number for state validation
 #define P2P_MAGIC 0x50325032  // "P2P2"
@@ -277,7 +280,7 @@ static EOS_ProductUserId p2p_local_puid(P2PState* state) {
     // REQUESTING forever). Iterate backwards so we hand back the Steam login.
     for (int i = MAX_LOCAL_USERS - 1; i >= 0; i--) {
         if (cs->users[i].in_use && cs->users[i].status == EOS_LS_LoggedIn) {
-            return (EOS_ProductUserId)&cs->users[i].user_id;
+            return EOS_ProductUserId_FromString(cs->users[i].user_id.id_string);
         }
     }
     return NULL;
@@ -1004,7 +1007,7 @@ EOS_NotificationId EOS_P2P_AddNotifyPeerConnectionRequest(
         notif->active = true;
         notif->callback = (void*)ConnectionRequestHandler;
         notif->client_data = ClientData;
-        notif->id = state->next_notif_id++;
+        notif->id = xerum_next_notification_id();
         notif->has_socket_filter = (Options->SocketId != NULL);
         if (notif->has_socket_filter) {
             copy_socket_id(&notif->socket_filter, Options->SocketId);
@@ -1063,7 +1066,7 @@ EOS_NotificationId EOS_P2P_AddNotifyPeerConnectionEstablished(
         notif->active = true;
         notif->callback = (void*)ConnectionEstablishedHandler;
         notif->client_data = ClientData;
-        notif->id = state->next_notif_id++;
+        notif->id = xerum_next_notification_id();
         notif->has_socket_filter = (Options->SocketId != NULL);
         if (notif->has_socket_filter) {
             copy_socket_id(&notif->socket_filter, Options->SocketId);
@@ -1122,7 +1125,7 @@ EOS_NotificationId EOS_P2P_AddNotifyPeerConnectionInterrupted(
         notif->active = true;
         notif->callback = (void*)ConnectionInterruptedHandler;
         notif->client_data = ClientData;
-        notif->id = state->next_notif_id++;
+        notif->id = xerum_next_notification_id();
         notif->has_socket_filter = (Options->SocketId != NULL);
         if (notif->has_socket_filter) {
             copy_socket_id(&notif->socket_filter, Options->SocketId);
@@ -1181,7 +1184,7 @@ EOS_NotificationId EOS_P2P_AddNotifyPeerConnectionClosed(
         notif->active = true;
         notif->callback = (void*)ConnectionClosedHandler;
         notif->client_data = ClientData;
-        notif->id = state->next_notif_id++;
+        notif->id = xerum_next_notification_id();
         notif->has_socket_filter = (Options->SocketId != NULL);
         if (notif->has_socket_filter) {
             copy_socket_id(&notif->socket_filter, Options->SocketId);
@@ -1270,17 +1273,41 @@ EOS_EResult EOS_P2P_AcceptConnection(
             conn = find_connection_by_hex(state, hex, Options->SocketId);
         }
     }
-    if (conn) {
-        if (conn->state == CONN_STATE_PENDING || conn->state == CONN_STATE_REQUESTING) {
-            conn->state = CONN_STATE_ESTABLISHED;
-            conn->established_at = get_time_ms();
-            p2p_send_msg(state, conn, MSG_ACCEPT, 0, NULL, 0);
-            EOS_LOG_INFO("P2P: AcceptConnection -> sent ACCEPT, ESTABLISHED with %s",
-                         conn->peer_id_string);
-            p2p_fire_conn_established(state, conn);
-            p2p_flush_send_queue(state);
+    if (!conn) {
+        // Real EOS opens the connection itself when nobody asked yet: with both sides only
+        // calling AcceptConnection (Pioneers of Pagonia) neither would ever send a CONNECT.
+        conn = create_connection(state, Options->RemoteUserId, Options->SocketId);
+        if (!conn) {
+            return EOS_LimitExceeded;
         }
+        int32_t hlen = (int32_t)sizeof(conn->peer_id_string);
+        EOS_ProductUserId_ToString(Options->RemoteUserId, conn->peer_id_string, &hlen);
+        const char* addr = p2p_get_peer_address(state, Options->RemoteUserId);
+        if (addr) {
+            strncpy(conn->peer_address, addr, sizeof(conn->peer_address) - 1);
+        }
+        conn->state = CONN_STATE_REQUESTING;
+        conn->app_accepted = true;
+        state->last_connect_send = 0;
+        EOS_LOG_INFO("P2P: AcceptConnection without request -> CONNECT to %s (%s)", conn->peer_id_string,
+                     conn->peer_address[0] ? conn->peer_address : "addr pending");
+        return EOS_Success;
     }
+    if (conn->state == CONN_STATE_PENDING ||
+        (conn->state == CONN_STATE_REQUESTING && !conn->app_accepted)) {
+        conn->state = CONN_STATE_ESTABLISHED;
+        conn->established_at = get_time_ms();
+        p2p_send_msg(state, conn, MSG_ACCEPT, 0, NULL, 0);
+        EOS_LOG_INFO("P2P: AcceptConnection -> sent ACCEPT, ESTABLISHED with %s",
+                     conn->peer_id_string);
+        p2p_fire_conn_established(state, conn);
+        p2p_flush_send_queue(state);
+    } else if (conn->state == CONN_STATE_ESTABLISHED && !conn->app_accepted) {
+        // The socket name was accepted for another peer before, so this one was
+        // established before the game asked for it: tell it now.
+        p2p_fire_conn_established(state, conn);
+    }
+    conn->app_accepted = true;
 
     return EOS_Success;
 }
@@ -1597,7 +1624,7 @@ EOS_NotificationId EOS_P2P_AddNotifyIncomingPacketQueueFull(
         notif->active = true;
         notif->callback = (void*)IncomingPacketQueueFullHandler;
         notif->client_data = ClientData;
-        notif->id = state->next_notif_id++;
+        notif->id = xerum_next_notification_id();
         notif->has_socket_filter = false;
 
         EOS_LOG_DEBUG("P2P: Added queue full notification (ID: %llu)", (unsigned long long)notif->id);

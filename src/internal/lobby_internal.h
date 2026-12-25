@@ -99,6 +99,7 @@ typedef struct {
     Lobby staged;          // staged lobby-level fields + attributes
     LobbyAttribute member_attributes[MAX_MEMBER_ATTRIBUTES];  // staged local-member attrs
     int member_attribute_count;
+    bool lobby_touched;    // lobby-level setter used (only the owner may commit those)
     bool is_new;           // true = CreateLobby path, false = UpdateLobbyModification path
 } LobbyModificationHandle;
 

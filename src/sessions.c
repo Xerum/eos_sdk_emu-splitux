@@ -149,7 +149,7 @@ static EOS_ProductUserId sess_local_user_by_string(SessionsState* state, const c
     if (!cs || !id || !id[0]) return NULL;
     for (int i = 0; i < MAX_LOCAL_USERS; i++) {
         if (cs->users[i].in_use && _stricmp(cs->users[i].user_id.id_string, id) == 0) {
-            return (EOS_ProductUserId)&cs->users[i].user_id;
+            return EOS_ProductUserId_FromString(cs->users[i].user_id.id_string);
         }
     }
     return NULL;
@@ -159,7 +159,7 @@ static EOS_ProductUserId sess_any_local_user(SessionsState* state) {
     ConnectState* cs = (state && state->platform) ? state->platform->connect : NULL;
     if (!cs) return NULL;
     for (int i = 0; i < MAX_LOCAL_USERS; i++) {
-        if (cs->users[i].in_use) return (EOS_ProductUserId)&cs->users[i].user_id;
+        if (cs->users[i].in_use) return EOS_ProductUserId_FromString(cs->users[i].user_id.id_string);
     }
     return NULL;
 }
@@ -1288,7 +1288,7 @@ EOS_DECLARE_FUNC(EOS_NotificationId) EOS_Sessions_AddNotifySessionInviteReceived
         return EOS_INVALID_NOTIFICATIONID;
     }
 
-    entry->id = state->next_notification_id++;
+    entry->id = xerum_next_notification_id();
     entry->callback = (void*)NotificationFn;
     entry->client_data = ClientData;
     entry->next = state->invite_received_notifications;
@@ -1336,7 +1336,7 @@ EOS_DECLARE_FUNC(EOS_NotificationId) EOS_Sessions_AddNotifySessionInviteAccepted
         return EOS_INVALID_NOTIFICATIONID;
     }
 
-    entry->id = state->next_notification_id++;
+    entry->id = xerum_next_notification_id();
     entry->callback = (void*)NotificationFn;
     entry->client_data = ClientData;
     entry->next = state->invite_accepted_notifications;
@@ -1384,7 +1384,7 @@ EOS_DECLARE_FUNC(EOS_NotificationId) EOS_Sessions_AddNotifyJoinSessionAccepted(
         return EOS_INVALID_NOTIFICATIONID;
     }
 
-    entry->id = state->next_notification_id++;
+    entry->id = xerum_next_notification_id();
     entry->callback = (void*)NotificationFn;
     entry->client_data = ClientData;
     entry->next = state->join_accepted_notifications;

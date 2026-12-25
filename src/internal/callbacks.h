@@ -3,8 +3,12 @@
 
 #include <stddef.h>
 #include <stdint.h>
+#include "eos/eos_common.h"
 
 typedef struct CallbackQueue CallbackQueue;
+
+/** Notification id that is unique across all interfaces (xerum_callbacks.c). */
+EOS_NotificationId xerum_next_notification_id(void);
 
 /**
  * Create a new callback queue.

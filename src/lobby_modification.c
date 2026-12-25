@@ -112,6 +112,7 @@ EOS_DECLARE_FUNC(EOS_EResult) EOS_LobbyModification_SetMaxMembers(
     }
 
     mod->staged.max_members = Options->MaxMembers;
+    mod->lobby_touched = true;
 
     return EOS_Success;
 }
@@ -131,6 +132,7 @@ EOS_DECLARE_FUNC(EOS_EResult) EOS_LobbyModification_SetInvitesAllowed(
     }
 
     mod->staged.allow_invites = (Options->bInvitesAllowed == EOS_TRUE);
+    mod->lobby_touched = true;
 
     return EOS_Success;
 }
@@ -182,6 +184,7 @@ EOS_DECLARE_FUNC(EOS_EResult) EOS_LobbyModification_AddAttribute(
         }
         attr = &mod->staged.attributes[mod->staged.attribute_count++];
     }
+    mod->lobby_touched = true;
 
     return lobby_copy_attribute_data(attr, attr_data, Options->Visibility);
 }
@@ -212,6 +215,7 @@ EOS_DECLARE_FUNC(EOS_EResult) EOS_LobbyModification_RemoveAttribute(
                     &mod->staged.attributes[i + 1],
                     sizeof(LobbyAttribute) * (mod->staged.attribute_count - i - 1));
             mod->staged.attribute_count--;
+            mod->lobby_touched = true;
             return EOS_Success;
         }
     }

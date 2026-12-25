@@ -59,6 +59,7 @@ typedef struct {
     ConnectionState state;
     uint64_t established_at;
     uint64_t last_activity;
+    bool app_accepted;      // AcceptConnection was called for this very peer
     bool valid;
 } PeerConnection;
 
