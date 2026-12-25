@@ -251,7 +251,14 @@ EOS_DECLARE_FUNC(EOS_HStats) EOS_Platform_GetStatsInterface(EOS_HPlatform Handle
 EOS_DECLARE_FUNC(EOS_HPlayerDataStorage) EOS_Platform_GetPlayerDataStorageInterface(EOS_HPlatform Handle) { EOS_LOG_TRACE("ENTER"); EOS_LOG_WARN("STUB called: %s", __func__); return (void*)Handle; }
 EOS_DECLARE_FUNC(EOS_HTitleStorage) EOS_Platform_GetTitleStorageInterface(EOS_HPlatform Handle) { EOS_LOG_TRACE("ENTER"); EOS_LOG_WARN("STUB called: %s", __func__); return (void*)Handle; }
 EOS_DECLARE_FUNC(EOS_HRTC) EOS_Platform_GetRTCInterface(EOS_HPlatform Handle) { EOS_LOG_TRACE("ENTER"); EOS_LOG_WARN("STUB called: %s", __func__); return (void*)Handle; }
-EOS_DECLARE_FUNC(EOS_EResult) EOS_Platform_GetDesktopCrossplayStatus(EOS_HPlatform Handle, const void* Options, EOS_Platform_DesktopCrossplayStatusInfo* OutDesktopCrossplayStatusInfo) { EOS_LOG_TRACE("ENTER"); EOS_LOG_WARN("STUB called: %s", __func__); UNUSED(Handle); UNUSED(Options); UNUSED(OutDesktopCrossplayStatusInfo); return EOS_NotConfigured; }
+EOS_DECLARE_FUNC(EOS_EResult) EOS_Platform_GetDesktopCrossplayStatus(EOS_HPlatform Handle, const void* Options, EOS_Platform_DesktopCrossplayStatusInfo* OutDesktopCrossplayStatusInfo) { EOS_LOG_TRACE("ENTER"); 
+    UNUSED(Handle); UNUSED(Options);
+    // Returnal (Steam) ignores the result code and only checks Status == EOS_DCS_OK before going online
+    if (!OutDesktopCrossplayStatusInfo) return EOS_InvalidParameters;
+    OutDesktopCrossplayStatusInfo->Status = EOS_DCS_OK;
+    OutDesktopCrossplayStatusInfo->ServiceInitResult = 0;
+    return EOS_Success;
+}
 EOS_DECLARE_FUNC(EOS_EResult) EOS_Platform_GetOverrideCountryCode(EOS_HPlatform Handle, char* Out, int32_t* Len) { EOS_LOG_TRACE("ENTER"); EOS_LOG_WARN("STUB called: %s", __func__); UNUSED(Handle); UNUSED(Out); UNUSED(Len); return EOS_NotFound; }
 EOS_DECLARE_FUNC(EOS_EResult) EOS_Platform_GetOverrideLocaleCode(EOS_HPlatform Handle, char* Out, int32_t* Len) { EOS_LOG_TRACE("ENTER"); EOS_LOG_WARN("STUB called: %s", __func__); UNUSED(Handle); UNUSED(Out); UNUSED(Len); return EOS_NotFound; }
 
